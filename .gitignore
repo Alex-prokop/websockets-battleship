@@ -1,6 +1,12 @@
 # dependencies
 /node_modules
 
+# build artifacts
+dist/
+build/
+out/
+coverage/
+
 # System Files
 .DS_Store
 Thumbs.db
@@ -10,7 +16,14 @@ Thumbs.db
 *.lnk
 .idea/
 *.PEM
+*.swp
 .vscode/
+
+
+
 
 # Logs
 npm-debug.log
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
