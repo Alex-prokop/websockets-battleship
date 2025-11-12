@@ -85,6 +85,10 @@ export class PlayerStore {
     if (!player) return;
     player.wins += 1;
   }
+
+  getByIndex(index: string): Player | undefined {
+    return Array.from(this.playersByName.values()).find((p) => p.index === index);
+  }
 }
 
 export const playerStore = new PlayerStore();
