@@ -1,65 +1,101 @@
 import type { Server as HttpServer } from 'http';
-import { WebSocketServer, type WebSocket } from 'ws';
+import { WebSocketServer, WebSocket } from 'ws';
+import { routeMessage } from './router.js';
+import type { ClientContext, IncomingWsMessage, OutgoingEnvelope } from './types.js';
 
 interface WsServers {
   httpServer: HttpServer;
   wss: WebSocketServer;
 }
 
+interface RawWsMessage {
+  type?: unknown;
+  id?: unknown;
+  data?: unknown;
+}
+
 export function createWsServer(port: number): WebSocketServer {
   const wss = new WebSocketServer({ port });
 
   let nextClientId = 1;
+  const clients = new Map<WebSocket, ClientContext>();
 
   wss.on('connection', (socket: WebSocket) => {
-    const clientId = nextClientId++;
-    console.log(`[WS] Client #${clientId} connected`);
+    const context: ClientContext = { clientId: nextClientId++ };
+    clients.set(socket, context);
+
+    console.log(`[WS] Client #${context.clientId} connected`);
 
     socket.on('message', (data: Buffer | string) => {
       const raw = typeof data === 'string' ? data : data.toString('utf8');
-      console.log(`[WS] [IN] from #${clientId}: ${raw}`);
+      console.log(`[WS] [IN] from #${context.clientId}: ${raw}`);
 
-      let response: unknown;
+      let incoming: IncomingWsMessage | null = null;
 
       try {
-        const parsed = JSON.parse(raw);
+        const parsed = JSON.parse(raw) as RawWsMessage;
 
-        //!! позже будет нормальный роутер по type
-        const type = typeof parsed === 'object' && parsed !== null ? (parsed as any).type : null;
+        if (!parsed || typeof parsed !== 'object') {
+          throw new Error('Message is not an object');
+        }
 
-        response = {
-          type: 'echo',
-          data: {
-            receivedType: type,
-            raw,
-          },
-          id: 0,
-        };
+        const type = String(parsed.type);
+        const id = typeof parsed.id === 'number' ? parsed.id : 0;
+        const dataField =
+          typeof parsed.data === 'string'
+            ? (parsed.data as string)
+            : JSON.stringify(parsed.data ?? {});
+
+        incoming = { type, id, data: dataField };
       } catch (err) {
-        console.error(`[WS] Failed to parse message from #${clientId}:`, err);
+        console.error(`[WS] Failed to parse message from #${context.clientId}:`, err);
 
-        response = {
+        const errorPayload = {
           type: 'error',
-          data: {
-            message: 'Invalid JSON',
-          },
+          data: JSON.stringify({ message: 'Invalid message format' }),
           id: 0,
         };
+
+        const errorJson = JSON.stringify(errorPayload);
+        socket.send(errorJson);
+        console.log(`[WS] [OUT][personal] to #${context.clientId}: ${errorJson}`);
+        return;
       }
 
-      const payload = JSON.stringify(response);
-      socket.send(payload);
-      console.log(`[WS] [OUT] to #${clientId}: ${payload}`);
+      const envelopes: OutgoingEnvelope[] = routeMessage(incoming, context);
+
+      for (const envelope of envelopes) {
+        const payloadObject = {
+          type: envelope.type,
+          data: JSON.stringify(envelope.data),
+          id: 0,
+        };
+
+        const payloadString = JSON.stringify(payloadObject);
+
+        if (envelope.audience === 'personal') {
+          socket.send(payloadString);
+          console.log(`[WS] [OUT][personal] to #${context.clientId}: ${payloadString}`);
+        } else if (envelope.audience === 'broadcast') {
+          for (const client of wss.clients) {
+            if (client.readyState === WebSocket.OPEN) {
+              client.send(payloadString);
+            }
+          }
+          console.log(`[WS] [OUT][broadcast]: ${payloadString}`);
+        }
+      }
     });
 
     socket.on('close', (code, reason) => {
+      clients.delete(socket);
       console.log(
-        `[WS] Client #${clientId} disconnected (code=${code}, reason=${reason.toString() || 'none'})`,
+        `[WS] Client #${context.clientId} disconnected (code=${code}, reason=${reason.toString() || 'none'})`,
       );
     });
 
     socket.on('error', (error) => {
-      console.error(`[WS] Error on client #${clientId}:`, error);
+      console.error(`[WS] Error on client #${context.clientId}:`, error);
     });
   });
 
