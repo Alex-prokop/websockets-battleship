@@ -1,7 +1,7 @@
 import type { IncomingWsMessage, OutgoingEnvelope, ClientContext } from './types.js';
 import { handleReg } from '../domain/players/handlers.js';
 import { handleCreateRoom, handleAddUserToRoom } from '../domain/rooms/handlers.js';
-import { handleAddShips } from '../domain/games/handlers.js';
+import { handleAddShips, handleAttack } from '../domain/games/handlers.js';
 
 export function routeMessage(
   message: IncomingWsMessage,
@@ -18,7 +18,10 @@ export function routeMessage(
       return handleAddUserToRoom(message, context);
 
     case 'add_ships':
-      return handleAddShips(message, context);
+      return handleAddShips(message);
+
+    case 'attack':
+      return handleAttack(message);
 
     default:
       return [

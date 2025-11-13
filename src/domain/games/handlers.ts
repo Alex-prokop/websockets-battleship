@@ -1,4 +1,4 @@
-import type { IncomingWsMessage, OutgoingEnvelope, ClientContext } from '../../ws/types.js';
+import type { IncomingWsMessage, OutgoingEnvelope } from '../../ws/types.js';
 import { gameStore, type Ship } from './gameStore.js';
 
 interface AddShipsData {
@@ -25,7 +25,7 @@ function isValidShipPlacement(ships: Ship[]): boolean {
 
 export function handleAddShips(
   message: IncomingWsMessage,
-  _context: ClientContext,
+  // _context: ClientContext,
 ): OutgoingEnvelope[] {
   let data: AddShipsData;
 
@@ -113,6 +113,184 @@ export function handleAddShips(
       },
     });
   }
+
+  return envelopes;
+}
+/* ======= ATTACK ========= */
+
+interface AttackData {
+  gameId: string | number;
+  x: number;
+  y: number;
+  indexPlayer: string | number;
+}
+
+const around = [
+  [-1, -1],
+  [0, -1],
+  [1, -1],
+  [-1, 0],
+  [1, 0],
+  [-1, 1],
+  [0, 1],
+  [1, 1],
+];
+
+function cellsOfShip(s: Ship): Array<{ x: number; y: number }> {
+  const res: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < s.length; i++) {
+    res.push({
+      x: s.direction ? s.position.x : s.position.x + i,
+      y: s.direction ? s.position.y + i : s.position.y,
+    });
+  }
+  return res;
+}
+
+function isKilled(boardHits: Set<string>, ship: Ship): boolean {
+  return cellsOfShip(ship).every((c) => boardHits.has(`${c.x}:${c.y}`));
+}
+
+function contourCells(ship: Ship): Array<{ x: number; y: number }> {
+  const body = cellsOfShip(ship);
+  const set = new Set<string>();
+  for (const c of body) {
+    for (const [dx, dy] of around) {
+      const nx = c.x + dx;
+      const ny = c.y + dy;
+      if (nx >= 0 && nx < BOARD_SIZE && ny >= 0 && ny < BOARD_SIZE) {
+        set.add(`${nx}:${ny}`);
+      }
+    }
+  }
+  for (const c of body) set.delete(`${c.x}:${c.y}`);
+  return Array.from(set).map((k) => {
+    const [sx, sy] = k.split(':');
+    return { x: Number(sx), y: Number(sy) };
+  });
+}
+
+export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
+  let data: AttackData;
+  try {
+    data = JSON.parse(message.data) as AttackData;
+  } catch {
+    return [{ audience: 'personal', type: 'error', data: { message: 'Invalid attack data JSON' } }];
+  }
+
+  const gameId = String(data.gameId);
+  const attackerId = String(data.indexPlayer);
+  const { x, y } = data;
+
+  const game = gameStore.getGame(gameId);
+  if (!game) return [{ audience: 'personal', type: 'error', data: { message: 'Game not found' } }];
+  if (game.status !== 'in_progress') {
+    return [{ audience: 'personal', type: 'error', data: { message: 'Game is not in progress' } }];
+  }
+  if (game.currentPlayer !== attackerId) {
+    return [{ audience: 'personal', type: 'error', data: { message: 'Not your turn' } }];
+  }
+
+  const defenderId = gameStore.getOpponentId(game, attackerId);
+  const defenderBoard = game.boards[defenderId];
+
+  if (x < 0 || y < 0 || x >= BOARD_SIZE || y >= BOARD_SIZE) {
+    return [{ audience: 'personal', type: 'error', data: { message: 'Out of board' } }];
+  }
+  if (gameStore.isAlreadyTargeted(defenderBoard, x, y)) {
+    defenderBoard.misses.add(`${x}:${y}`);
+    game.currentPlayer = defenderId;
+    return [
+      {
+        audience: 'broadcast',
+        type: 'attack',
+        data: { position: { x, y }, currentPlayer: attackerId, status: 'miss' },
+      },
+      {
+        audience: 'broadcast',
+        type: 'turn',
+        data: { currentPlayer: defenderId },
+      },
+    ];
+  }
+
+  const hitShip = defenderBoard.ships.find((s) =>
+    cellsOfShip(s).some((c) => c.x === x && c.y === y),
+  );
+
+  const envelopes: OutgoingEnvelope[] = [];
+
+  if (!hitShip) {
+    defenderBoard.misses.add(`${x}:${y}`);
+    game.currentPlayer = defenderId;
+
+    envelopes.push({
+      audience: 'broadcast',
+      type: 'attack',
+      data: { position: { x, y }, currentPlayer: attackerId, status: 'miss' },
+    });
+    envelopes.push({
+      audience: 'broadcast',
+      type: 'turn',
+      data: { currentPlayer: defenderId },
+    });
+    return envelopes;
+  }
+
+  defenderBoard.hits.add(`${x}:${y}`);
+
+  const killed = isKilled(defenderBoard.hits, hitShip);
+
+  if (!killed) {
+    envelopes.push({
+      audience: 'broadcast',
+      type: 'attack',
+      data: { position: { x, y }, currentPlayer: attackerId, status: 'shot' },
+    });
+    envelopes.push({
+      audience: 'broadcast',
+      type: 'turn',
+      data: { currentPlayer: attackerId },
+    });
+    return envelopes;
+  }
+
+  envelopes.push({
+    audience: 'broadcast',
+    type: 'attack',
+    data: { position: { x, y }, currentPlayer: attackerId, status: 'killed' },
+  });
+
+  for (const c of contourCells(hitShip)) {
+    const k = `${c.x}:${c.y}`;
+    if (!defenderBoard.hits.has(k) && !defenderBoard.misses.has(k)) {
+      defenderBoard.misses.add(k);
+      envelopes.push({
+        audience: 'broadcast',
+        type: 'attack',
+        data: { position: { x: c.x, y: c.y }, currentPlayer: attackerId, status: 'miss' },
+      });
+    }
+  }
+
+  const allSunk = defenderBoard.ships.every((s) => isKilled(defenderBoard.hits, s));
+  if (allSunk) {
+    game.status = 'finished';
+
+    envelopes.push({
+      audience: 'broadcast',
+      type: 'finish',
+      data: { winPlayer: attackerId },
+    });
+
+    return envelopes;
+  }
+
+  envelopes.push({
+    audience: 'broadcast',
+    type: 'turn',
+    data: { currentPlayer: attackerId },
+  });
 
   return envelopes;
 }

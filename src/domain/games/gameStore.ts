@@ -1,3 +1,4 @@
+export type GameStatus = 'waiting_ships' | 'in_progress' | 'finished';
 export interface Ship {
   position: { x: number; y: number };
   direction: boolean;
@@ -8,14 +9,14 @@ export interface Ship {
 export interface PlayerBoard {
   ships: Ship[];
   shipsReady: boolean;
+  hits: Set<string>;
+  misses: Set<string>;
 }
 
 export interface GamePlayer {
   idPlayer: string;
   globalPlayerIndex: string;
 }
-
-export type GameStatus = 'waiting_ships' | 'in_progress' | 'finished';
 
 export interface Game {
   idGame: string;
@@ -24,6 +25,8 @@ export interface Game {
   boards: Record<string, PlayerBoard>;
   currentPlayer?: string;
 }
+
+const key = (x: number, y: number) => `${x}:${y}`;
 
 export class GameStore {
   private games = new Map<string, Game>();
@@ -43,13 +46,20 @@ export class GameStore {
       globalPlayerIndex: globalPlayerIndex2,
     };
 
+    const empty: PlayerBoard = {
+      ships: [],
+      shipsReady: false,
+      hits: new Set(),
+      misses: new Set(),
+    };
+
     const game: Game = {
       idGame,
       players: [player1, player2],
       status: 'waiting_ships',
       boards: {
-        [globalPlayerIndex1]: { ships: [], shipsReady: false },
-        [globalPlayerIndex2]: { ships: [], shipsReady: false },
+        [player1.idPlayer]: { ...empty, hits: new Set(), misses: new Set() },
+        [player2.idPlayer]: { ...empty, hits: new Set(), misses: new Set() },
       },
     };
 
@@ -85,6 +95,24 @@ export class GameStore {
     game.currentPlayer = first;
     game.status = 'in_progress';
     return first;
+  }
+
+  getOpponentId(game: Game, attackerId: string): string {
+    const [a, b] = game.players.map((p) => p.idPlayer);
+    return attackerId === a ? b : a;
+  }
+
+  markHit(defenderBoard: PlayerBoard, x: number, y: number): void {
+    defenderBoard.hits.add(key(x, y));
+  }
+
+  markMiss(defenderBoard: PlayerBoard, x: number, y: number): void {
+    defenderBoard.misses.add(key(x, y));
+  }
+
+  isAlreadyTargeted(defenderBoard: PlayerBoard, x: number, y: number): boolean {
+    const k = key(x, y);
+    return defenderBoard.hits.has(k) || defenderBoard.misses.has(k);
   }
 }
 
