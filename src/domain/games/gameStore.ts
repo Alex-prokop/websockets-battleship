@@ -1,3 +1,15 @@
+export interface Ship {
+  position: { x: number; y: number };
+  direction: boolean;
+  length: number;
+  type: 'small' | 'medium' | 'large' | 'huge';
+}
+
+export interface PlayerBoard {
+  ships: Ship[];
+  shipsReady: boolean;
+}
+
 export interface GamePlayer {
   idPlayer: string;
   globalPlayerIndex: string;
@@ -9,6 +21,8 @@ export interface Game {
   idGame: string;
   players: GamePlayer[];
   status: GameStatus;
+  boards: Record<string, PlayerBoard>;
+  currentPlayer?: string;
 }
 
 export class GameStore {
@@ -33,6 +47,10 @@ export class GameStore {
       idGame,
       players: [player1, player2],
       status: 'waiting_ships',
+      boards: {
+        [globalPlayerIndex1]: { ships: [], shipsReady: false },
+        [globalPlayerIndex2]: { ships: [], shipsReady: false },
+      },
     };
 
     this.games.set(idGame, game);
@@ -41,6 +59,32 @@ export class GameStore {
 
   getGame(idGame: string): Game | undefined {
     return this.games.get(idGame);
+  }
+
+  setShips(idGame: string, idPlayer: string, ships: Ship[]): void {
+    const game = this.games.get(idGame);
+    if (!game) return;
+    const board = game.boards[idPlayer];
+    if (!board) return;
+
+    board.ships = ships;
+    board.shipsReady = true;
+  }
+
+  areBothReady(idGame: string): boolean {
+    const game = this.games.get(idGame);
+    if (!game) return false;
+    const [p1, p2] = game.players;
+    return game.boards[p1.idPlayer].shipsReady && game.boards[p2.idPlayer].shipsReady;
+  }
+
+  pickFirstTurnRandom(idGame: string): string | undefined {
+    const game = this.games.get(idGame);
+    if (!game) return undefined;
+    const first = Math.random() < 0.5 ? game.players[0].idPlayer : game.players[1].idPlayer;
+    game.currentPlayer = first;
+    game.status = 'in_progress';
+    return first;
   }
 }
 

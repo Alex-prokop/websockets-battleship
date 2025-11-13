@@ -30,7 +30,7 @@ export function createWsServer(port: number): WebSocketServer {
       const raw = typeof data === 'string' ? data : data.toString('utf8');
       console.log(`[WS] [IN] from #${context.clientId}: ${raw}`);
 
-      let incoming: IncomingWsMessage | null = null;
+      let incoming: IncomingWsMessage;
 
       try {
         const parsed = JSON.parse(raw) as RawWsMessage;
@@ -74,7 +74,9 @@ export function createWsServer(port: number): WebSocketServer {
         const payloadString = JSON.stringify(payloadObject);
 
         if (envelope.audience === 'personal') {
-          socket.send(payloadString);
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(payloadString);
+          }
           console.log(`[WS] [OUT][personal] to #${context.clientId}: ${payloadString}`);
         } else if (envelope.audience === 'broadcast') {
           for (const client of wss.clients) {
@@ -83,6 +85,26 @@ export function createWsServer(port: number): WebSocketServer {
             }
           }
           console.log(`[WS] [OUT][broadcast]: ${payloadString}`);
+        } else if (envelope.audience === 'player') {
+          const targetIndex = envelope.targetPlayerIndex;
+          if (targetIndex === undefined || targetIndex === null) {
+            console.warn('[WS] [WARN] audience=player without targetPlayerIndex');
+            continue;
+          }
+
+          for (const client of wss.clients) {
+            const targetContext = clients.get(client);
+            if (
+              targetContext &&
+              String(targetContext.playerIndex) === String(targetIndex) &&
+              client.readyState === WebSocket.OPEN
+            ) {
+              client.send(payloadString);
+              console.log(
+                `[WS] [OUT][player=${targetIndex}] to #${targetContext.clientId}: ${payloadString}`,
+              );
+            }
+          }
         }
       }
     });
@@ -130,16 +152,16 @@ export function setupGracefulShutdown(servers: WsServers): void {
       } else {
         console.log('[SHUTDOWN] WebSocket server closed');
       }
-    });
 
-    httpServer.close((err) => {
-      if (err) {
-        console.error('[SHUTDOWN] Error closing HTTP server:', err);
-        process.exit(1);
-      } else {
-        console.log('[SHUTDOWN] HTTP server closed');
-        process.exit(0);
-      }
+      httpServer.close((httpErr) => {
+        if (httpErr) {
+          console.error('[SHUTDOWN] Error closing HTTP server:', httpErr);
+          process.exit(1);
+        } else {
+          console.log('[SHUTDOWN] HTTP server closed');
+          process.exit(0);
+        }
+      });
     });
   };
 

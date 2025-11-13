@@ -143,7 +143,8 @@ export function handleAddUserToRoom(
 
   const createGameMessages: OutgoingEnvelope[] = [
     {
-      audience: 'broadcast',
+      audience: 'player',
+      targetPlayerIndex: user1.index,
       type: 'create_game',
       data: {
         idGame: game.idGame,
@@ -151,7 +152,9 @@ export function handleAddUserToRoom(
       },
     },
     {
-      audience: 'broadcast',
+      audience: 'player',
+      targetPlayerIndex: user2.index,
+
       type: 'create_game',
       data: {
         idGame: game.idGame,
