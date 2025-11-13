@@ -114,6 +114,25 @@ export class GameStore {
     const k = key(x, y);
     return defenderBoard.hits.has(k) || defenderBoard.misses.has(k);
   }
+
+  findGameByGlobalIndex(
+    globalIndex: string,
+  ): { game: Game; playerId: string; opponentId: string } | undefined {
+    for (const game of this.games.values()) {
+      const me = game.players.find((p) => p.globalPlayerIndex === globalIndex);
+      if (me) {
+        const opp = game.players.find((p) => p.idPlayer !== me.idPlayer)!;
+        return { game, playerId: me.idPlayer, opponentId: opp.idPlayer };
+      }
+    }
+    return undefined;
+  }
+
+  finishGameAsOpponentWin(game: Game, opponentId: string) {
+    game.status = 'finished';
+    game.currentPlayer = undefined;
+    return opponentId;
+  }
 }
 
 export const gameStore = new GameStore();

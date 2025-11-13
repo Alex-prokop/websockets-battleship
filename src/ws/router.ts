@@ -1,7 +1,7 @@
 import type { IncomingWsMessage, OutgoingEnvelope, ClientContext } from './types.js';
 import { handleReg } from '../domain/players/handlers.js';
 import { handleCreateRoom, handleAddUserToRoom } from '../domain/rooms/handlers.js';
-import { handleAddShips, handleAttack } from '../domain/games/handlers.js';
+import { handleAddShips, handleAttack, handleRandomAttack } from '../domain/games/handlers.js';
 
 export function routeMessage(
   message: IncomingWsMessage,
@@ -22,6 +22,9 @@ export function routeMessage(
 
     case 'attack':
       return handleAttack(message);
+
+    case 'randomAttack':
+      return handleRandomAttack(message);
 
     default:
       return [

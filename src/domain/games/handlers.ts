@@ -1,3 +1,5 @@
+import { playerStore } from '../players/playerStore.js';
+
 import type { IncomingWsMessage, OutgoingEnvelope } from '../../ws/types.js';
 import { gameStore, type Ship } from './gameStore.js';
 
@@ -282,6 +284,15 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
       type: 'finish',
       data: { winPlayer: attackerId },
     });
+    const winnerGlobal = game.players.find((p) => p.idPlayer === attackerId)!.globalPlayerIndex;
+
+    playerStore.incrementWins(String(winnerGlobal));
+
+    envelopes.push({
+      audience: 'broadcast',
+      type: 'update_winners',
+      data: playerStore.getWinners(),
+    });
 
     return envelopes;
   }
@@ -294,3 +305,69 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
 
   return envelopes;
 }
+/* ======= ATTACK ========= */
+
+/* ======= randomAttack ========= */
+
+interface RandomAttackData {
+  gameId: string | number;
+  indexPlayer: string | number;
+}
+
+export function handleRandomAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
+  let data: RandomAttackData;
+  try {
+    data = JSON.parse(message.data) as RandomAttackData;
+  } catch {
+    return [
+      { audience: 'personal', type: 'error', data: { message: 'Invalid randomAttack data JSON' } },
+    ];
+  }
+
+  const gameId = String(data.gameId);
+  const attackerId = String(data.indexPlayer);
+  const game = gameStore.getGame(gameId);
+
+  if (!game) return [{ audience: 'personal', type: 'error', data: { message: 'Game not found' } }];
+  if (game.status !== 'in_progress') {
+    return [{ audience: 'personal', type: 'error', data: { message: 'Game is not in progress' } }];
+  }
+  if (game.currentPlayer !== attackerId) {
+    return [{ audience: 'personal', type: 'error', data: { message: 'Not your turn' } }];
+  }
+
+  const defenderId = gameStore.getOpponentId(game, attackerId);
+  const defenderBoard = game.boards[defenderId];
+
+  const candidates: Array<{ x: number; y: number }> = [];
+  for (let y = 0; y < BOARD_SIZE; y++) {
+    for (let x = 0; x < BOARD_SIZE; x++) {
+      const k = `${x}:${y}`;
+      if (!defenderBoard.hits.has(k) && !defenderBoard.misses.has(k)) {
+        candidates.push({ x, y });
+      }
+    }
+  }
+  if (candidates.length === 0) {
+    return [
+      { audience: 'personal', type: 'error', data: { message: 'No available cells to attack' } },
+    ];
+  }
+
+  const pick = candidates[Math.floor(Math.random() * candidates.length)];
+
+  const attackMessage: IncomingWsMessage = {
+    type: 'attack',
+    id: 0,
+    data: JSON.stringify({
+      gameId,
+      x: pick.x,
+      y: pick.y,
+      indexPlayer: attackerId,
+    }),
+  };
+
+  return handleAttack(attackMessage);
+}
+
+/* ======= randomAttack ========= */

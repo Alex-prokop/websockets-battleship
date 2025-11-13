@@ -50,6 +50,19 @@ export class RoomStore {
       (r) => r.status === 'waiting' && r.roomUsers.length === 1,
     );
   }
+
+  removeUserByGlobalIndex(globalIndex: string): void {
+    for (const room of this.rooms.values()) {
+      const before = room.roomUsers.length;
+      room.roomUsers = room.roomUsers.filter((u) => u.index !== globalIndex);
+      if (room.roomUsers.length === 0) {
+        this.rooms.delete(room.roomId);
+      } else if (before !== room.roomUsers.length) {
+        room.status = 'waiting';
+        room.gameId = undefined;
+      }
+    }
+  }
 }
 
 export const roomStore = new RoomStore();
