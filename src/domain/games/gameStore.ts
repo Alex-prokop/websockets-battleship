@@ -24,6 +24,9 @@ export interface Game {
   status: GameStatus;
   boards: Record<string, PlayerBoard>;
   currentPlayer?: string;
+
+  winnerId?: string;
+  finishedAt?: number;
 }
 
 const key = (x: number, y: number) => `${x}:${y}`;
@@ -69,6 +72,10 @@ export class GameStore {
 
   getGame(idGame: string): Game | undefined {
     return this.games.get(idGame);
+  }
+
+  removeGame(idGame: string): boolean {
+    return this.games.delete(idGame);
   }
 
   setShips(idGame: string, idPlayer: string, ships: Ship[]): void {
@@ -128,10 +135,19 @@ export class GameStore {
     return undefined;
   }
 
-  finishGameAsOpponentWin(game: Game, opponentId: string) {
+  finishGame(game: Game, winnerId: string): string {
+    if (game.status === 'finished') {
+      return String(game.winnerId);
+    }
     game.status = 'finished';
+    game.winnerId = String(winnerId);
     game.currentPlayer = undefined;
-    return opponentId;
+    game.finishedAt = Date.now();
+    return game.winnerId;
+  }
+
+  finishGameAsOpponentWin(game: Game, opponentId: string): string {
+    return this.finishGame(game, opponentId);
   }
 }
 

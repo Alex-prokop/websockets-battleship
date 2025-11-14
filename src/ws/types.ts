@@ -1,6 +1,5 @@
 export interface IncomingWsMessage {
   type: string;
-  //Todo data приходит как JSON-строка
   data: string;
   id: number;
 }

@@ -1,11 +1,24 @@
 import { playerStore } from '../players/playerStore.js';
 
-import type { IncomingWsMessage, OutgoingEnvelope } from '../../ws/types.js';
-import { gameStore, type Ship } from './gameStore.js';
+import type { IncomingWsMessage, OutgoingEnvelope, ClientContext } from '../../ws/types.js';
+import { gameStore, type Ship, type Game } from './gameStore.js';
+import { BOT_GLOBAL_INDEX, generateBotShips } from '../bot/botService.js';
 
 interface AddShipsData {
   gameId: string | number;
   ships: Ship[];
+  indexPlayer: string | number;
+}
+
+interface AttackData {
+  gameId: string | number;
+  x: number;
+  y: number;
+  indexPlayer: string | number;
+}
+
+interface RandomAttackData {
+  gameId: string | number;
   indexPlayer: string | number;
 }
 
@@ -16,19 +29,35 @@ function isValidShipPlacement(ships: Ship[]): boolean {
     if (s.length < 1 || s.length > 4) return false;
     const { x, y } = s.position;
     if (x < 0 || y < 0 || x >= BOARD_SIZE || y >= BOARD_SIZE) return false;
-
     const endX = s.direction ? x : x + (s.length - 1);
     const endY = s.direction ? y + (s.length - 1) : y;
-    if (endX < 0 || endY < 0 || endX >= BOARD_SIZE || endY >= BOARD_SIZE) return false;
-
-    return true;
+    return endX >= 0 && endY >= 0 && endX < BOARD_SIZE && endY < BOARD_SIZE;
   });
 }
 
-export function handleAddShips(
-  message: IncomingWsMessage,
-  // _context: ClientContext,
-): OutgoingEnvelope[] {
+const isSinglePlay = (game: Game) =>
+  game.players.some((p) => p.globalPlayerIndex === BOT_GLOBAL_INDEX);
+
+function cleanupAfterFinishIfSinglePlay(gameId: string) {
+  const g = gameStore.getGame(gameId);
+  if (!g) return;
+  if (isSinglePlay(g) && g.status === 'finished') {
+    gameStore.removeGame(gameId);
+  }
+}
+
+const around = [
+  [-1, -1],
+  [0, -1],
+  [1, -1],
+  [-1, 0],
+  [1, 0],
+  [-1, 1],
+  [0, 1],
+  [1, 1],
+];
+
+export function handleAddShips(message: IncomingWsMessage): OutgoingEnvelope[] {
   let data: AddShipsData;
 
   try {
@@ -102,7 +131,7 @@ export function handleAddShips(
         type: 'start_game',
         data: {
           ships: game.boards[gp.idPlayer].ships,
-          currentPlayerIndex: idPlayer,
+          currentPlayerIndex: gp.idPlayer,
         },
       });
     }
@@ -114,29 +143,13 @@ export function handleAddShips(
         currentPlayer: firstTurn,
       },
     });
+
+    maybeAppendBotTurns(gameId, envelopes);
   }
 
   return envelopes;
 }
 /* ======= ATTACK ========= */
-
-interface AttackData {
-  gameId: string | number;
-  x: number;
-  y: number;
-  indexPlayer: string | number;
-}
-
-const around = [
-  [-1, -1],
-  [0, -1],
-  [1, -1],
-  [-1, 0],
-  [1, 0],
-  [-1, 1],
-  [0, 1],
-  [1, 1],
-];
 
 function cellsOfShip(s: Ship): Array<{ x: number; y: number }> {
   const res: Array<{ x: number; y: number }> = [];
@@ -172,6 +185,66 @@ function contourCells(ship: Ship): Array<{ x: number; y: number }> {
   });
 }
 
+function maybeAppendBotTurns(gameId: string, envelopes: OutgoingEnvelope[]) {
+  const game = gameStore.getGame(gameId);
+  if (!game || game.status !== 'in_progress') return;
+
+  const current = game.currentPlayer;
+  const currentPlayer = game.players.find((p) => p.idPlayer === current);
+  const isBot = currentPlayer?.globalPlayerIndex === BOT_GLOBAL_INDEX;
+  if (!isBot) return;
+
+  let guard = 100;
+  while (guard-- > 0) {
+    const msg: IncomingWsMessage = {
+      type: 'randomAttack',
+      id: 0,
+      data: JSON.stringify({ gameId, indexPlayer: current }),
+    };
+
+    const out = handleRandomAttack(msg);
+    envelopes.push(...out);
+
+    const g2 = gameStore.getGame(gameId);
+    if (!g2 || g2.status !== 'in_progress') break;
+
+    const now = g2.currentPlayer;
+    const nowPlayer = g2.players.find((p) => p.idPlayer === now);
+    const nowIsBot = nowPlayer?.globalPlayerIndex === BOT_GLOBAL_INDEX;
+
+    if (!nowIsBot) break;
+  }
+}
+
+export function handleSinglePlay(
+  _message: IncomingWsMessage,
+  context: ClientContext,
+): OutgoingEnvelope[] {
+  void _message;
+  const humanGlobal = String(context.playerIndex ?? '');
+  if (!humanGlobal) {
+    return [{ audience: 'personal', type: 'error', data: { message: 'Login first' } }];
+  }
+
+  const game = gameStore.createGame(humanGlobal, BOT_GLOBAL_INDEX);
+
+  const humanInGame = game.players.find((p) => p.globalPlayerIndex === humanGlobal)!;
+  const botInGame = game.players.find((p) => p.globalPlayerIndex === BOT_GLOBAL_INDEX)!;
+
+  const botShips = generateBotShips();
+  gameStore.setShips(game.idGame, botInGame.idPlayer, botShips);
+
+  return [
+    {
+      audience: 'player',
+      targetPlayerIndex: humanGlobal,
+      type: 'create_game',
+      data: { idGame: game.idGame, idPlayer: humanInGame.idPlayer },
+    },
+    { audience: 'broadcast', type: 'update_room', data: [] },
+  ];
+}
+
 export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
   let data: AttackData;
   try {
@@ -202,7 +275,8 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
   if (gameStore.isAlreadyTargeted(defenderBoard, x, y)) {
     defenderBoard.misses.add(`${x}:${y}`);
     game.currentPlayer = defenderId;
-    return [
+
+    const envelopes: OutgoingEnvelope[] = [
       {
         audience: 'broadcast',
         type: 'attack',
@@ -214,6 +288,9 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
         data: { currentPlayer: defenderId },
       },
     ];
+    maybeAppendBotTurns(gameId, envelopes);
+
+    return envelopes;
   }
 
   const hitShip = defenderBoard.ships.find((s) =>
@@ -236,6 +313,8 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
       type: 'turn',
       data: { currentPlayer: defenderId },
     });
+    maybeAppendBotTurns(gameId, envelopes);
+
     return envelopes;
   }
 
@@ -254,6 +333,8 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
       type: 'turn',
       data: { currentPlayer: attackerId },
     });
+
+    maybeAppendBotTurns(gameId, envelopes);
     return envelopes;
   }
 
@@ -277,22 +358,29 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
 
   const allSunk = defenderBoard.ships.every((s) => isKilled(defenderBoard.hits, s));
   if (allSunk) {
-    game.status = 'finished';
+    const winnerId = gameStore.finishGame(game, attackerId);
 
-    envelopes.push({
-      audience: 'broadcast',
-      type: 'finish',
-      data: { winPlayer: attackerId },
-    });
+    const envelopes: OutgoingEnvelope[] = [
+      {
+        audience: 'broadcast',
+        type: 'finish',
+        data: { winPlayer: winnerId },
+      },
+    ];
+
     const winnerGlobal = game.players.find((p) => p.idPlayer === attackerId)!.globalPlayerIndex;
 
-    playerStore.incrementWins(String(winnerGlobal));
+    if (winnerGlobal !== BOT_GLOBAL_INDEX) {
+      playerStore.incrementWins(String(winnerGlobal));
 
-    envelopes.push({
-      audience: 'broadcast',
-      type: 'update_winners',
-      data: playerStore.getWinners(),
-    });
+      envelopes.push({
+        audience: 'broadcast',
+        type: 'update_winners',
+        data: playerStore.getWinners(),
+      });
+    }
+
+    cleanupAfterFinishIfSinglePlay(game.idGame);
 
     return envelopes;
   }
@@ -302,17 +390,13 @@ export function handleAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
     type: 'turn',
     data: { currentPlayer: attackerId },
   });
+  maybeAppendBotTurns(gameId, envelopes);
 
   return envelopes;
 }
 /* ======= ATTACK ========= */
 
 /* ======= randomAttack ========= */
-
-interface RandomAttackData {
-  gameId: string | number;
-  indexPlayer: string | number;
-}
 
 export function handleRandomAttack(message: IncomingWsMessage): OutgoingEnvelope[] {
   let data: RandomAttackData;

@@ -26,11 +26,29 @@ export function handleReg(message: IncomingWsMessage, context: ClientContext): O
     ];
   }
 
-  const { name, password } = regData;
-  const result = playerStore.registerOrLogin(name, password);
+  const rawName = typeof regData.name === 'string' ? regData.name.trim() : '';
+  const rawPass = typeof regData.password === 'string' ? regData.password : '';
 
+  if (!rawName || !rawPass) {
+    return [
+      {
+        audience: 'personal',
+        type: 'reg',
+        data: {
+          name: rawName,
+          index: '',
+          error: true,
+          errorText: 'Name and password are required',
+        },
+      },
+    ];
+  }
+  const name = rawName.slice(0, 32);
+  const password = rawPass.slice(0, 64);
+
+  const result = playerStore.registerOrLogin(name, password);
   if (!result.error) {
-    context.playerIndex = result.player.index;
+    context.playerIndex = String(result.player.index);
   }
 
   const personal: OutgoingEnvelope = {
@@ -38,18 +56,16 @@ export function handleReg(message: IncomingWsMessage, context: ClientContext): O
     type: 'reg',
     data: {
       name: result.player.name,
-      index: result.player.index,
+      index: String(result.player.index),
       error: result.error,
       errorText: result.errorText,
     },
   };
 
-  const winners = playerStore.getWinners();
-
   const broadcast: OutgoingEnvelope = {
     audience: 'broadcast',
     type: 'update_winners',
-    data: winners,
+    data: playerStore.getWinners(),
   };
 
   return [personal, broadcast];

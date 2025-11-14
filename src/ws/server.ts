@@ -6,6 +6,7 @@ import type { ClientContext, IncomingWsMessage, OutgoingEnvelope } from './types
 import { roomStore } from '../domain/rooms/roomStore.js';
 import { gameStore } from '../domain/games/gameStore.js';
 import { playerStore } from '../domain/players/playerStore.js';
+import { BOT_GLOBAL_INDEX } from '../domain/bot/botService.js';
 
 interface WsServers {
   httpServer: HttpServer;
@@ -21,9 +22,38 @@ interface RawWsMessage {
 const makePayload = (type: string, data: unknown) =>
   JSON.stringify({ type, data: JSON.stringify(data), id: 0 });
 
-const broadcast = (wss: WebSocketServer, json: string) => {
+const sendPersonal = (socket: WebSocket, clientId: number, type: string, data: unknown) => {
+  const json = makePayload(type, data);
+  if (socket.readyState === WebSocket.OPEN) socket.send(json);
+  console.log(`[WS] [OUT][personal] to #${clientId}: ${json}`);
+};
+
+const sendBroadcast = (wss: WebSocketServer, type: string, data: unknown) => {
+  const json = makePayload(type, data);
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN) client.send(json);
+  }
+  console.log(`[WS] [OUT][broadcast]: ${json}`);
+};
+
+const sendToPlayer = (
+  wss: WebSocketServer,
+  clients: Map<WebSocket, ClientContext>,
+  targetPlayerIndex: string | number,
+  type: string,
+  data: unknown,
+) => {
+  const json = makePayload(type, data);
+  for (const client of wss.clients) {
+    const targetCtx = clients.get(client);
+    if (
+      targetCtx &&
+      String(targetCtx.playerIndex) === String(targetPlayerIndex) &&
+      client.readyState === WebSocket.OPEN
+    ) {
+      client.send(json);
+      console.log(`[WS] [OUT][player=${targetPlayerIndex}] to #${targetCtx.clientId}: ${json}`);
+    }
   }
 };
 
@@ -62,38 +92,17 @@ export function createWsServer(port: number): WebSocketServer {
         incoming = { type, id, data: dataField };
       } catch (err) {
         console.error(`[WS] Failed to parse message from #${context.clientId}:`, err);
-
-        // const errorPayload = {
-        //   type: 'error',
-        //   data: JSON.stringify({ message: 'Invalid message format' }),
-        //   id: 0,
-        // };
-
-        const errorJson = makePayload('error', { message: 'Invalid message format' });
-        socket.send(errorJson);
-        console.log(`[WS] [OUT][personal] to #${context.clientId}: ${errorJson}`);
+        sendPersonal(socket, context.clientId, 'error', { message: 'Invalid message format' });
         return;
       }
 
       const envelopes: OutgoingEnvelope[] = routeMessage(incoming, context);
 
       for (const envelope of envelopes) {
-        // const payloadObject = {
-        //   type: envelope.type,
-        //   data: JSON.stringify(envelope.data),
-        //   id: 0,
-        // };
-
-        const payloadString = makePayload(envelope.type, envelope.data);
-
         if (envelope.audience === 'personal') {
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.send(payloadString);
-          }
-          console.log(`[WS] [OUT][personal] to #${context.clientId}: ${payloadString}`);
+          sendPersonal(socket, context.clientId, envelope.type, envelope.data);
         } else if (envelope.audience === 'broadcast') {
-          broadcast(wss, payloadString);
-          console.log(`[WS] [OUT][broadcast]: ${payloadString}`);
+          sendBroadcast(wss, envelope.type, envelope.data);
         } else if (envelope.audience === 'player') {
           const targetIndex = envelope.targetPlayerIndex;
           if (targetIndex === undefined || targetIndex === null) {
@@ -101,19 +110,7 @@ export function createWsServer(port: number): WebSocketServer {
             continue;
           }
 
-          for (const client of wss.clients) {
-            const targetContext = clients.get(client);
-            if (
-              targetContext &&
-              String(targetContext.playerIndex) === String(targetIndex) &&
-              client.readyState === WebSocket.OPEN
-            ) {
-              client.send(payloadString);
-              console.log(
-                `[WS] [OUT][player=${targetIndex}] to #${targetContext.clientId}: ${payloadString}`,
-              );
-            }
-          }
+          sendToPlayer(wss, clients, targetIndex, envelope.type, envelope.data);
         }
       }
     });
@@ -129,35 +126,35 @@ export function createWsServer(port: number): WebSocketServer {
       console.log(
         `[WS] Client #${ctx?.clientId ?? 'unknown'} disconnected (code=${code}, reason=${reasonText})`,
       );
-      // если пользователь был залогинен — подчистим его следы
       const globalIndex =
         ctx?.playerIndex !== undefined && ctx?.playerIndex !== null
           ? String(ctx.playerIndex)
           : undefined;
 
-      if (globalIndex) {
-        // 1) убрать из "ожидающих" комнат и разослать update_room
-        roomStore.removeUserByGlobalIndex(globalIndex);
-        const waitingRooms = roomStore.getWaitingRooms().map((r) => ({
-          roomId: r.roomId,
-          roomUsers: r.roomUsers.map((u) => ({ name: u.name, index: u.index })),
-        }));
-        broadcast(wss, makePayload('update_room', waitingRooms));
+      if (!globalIndex) return;
 
-        // 2) если игрок был в ИГРЕ — завершить игру победой соперника + обновить таблицу побед
-        const found = gameStore.findGameByGlobalIndex(globalIndex);
-        if (found && found.game.status === 'in_progress') {
-          const winnerId = gameStore.finishGameAsOpponentWin(found.game, found.opponentId);
+      roomStore.removeUserByGlobalIndex(globalIndex);
+      const waitingRooms = roomStore.getWaitingRooms().map((r) => ({
+        roomId: r.roomId,
+        roomUsers: r.roomUsers.map((u) => ({ name: u.name, index: u.index })),
+      }));
+      sendBroadcast(wss, 'update_room', waitingRooms);
 
-          // finish
-          broadcast(wss, makePayload('finish', { winPlayer: winnerId }));
+      const found = gameStore.findGameByGlobalIndex(globalIndex);
+      if (found && found.game.status === 'in_progress') {
+        const winnerId = gameStore.finishGameAsOpponentWin(found.game, found.opponentId);
 
-          // начислить победу глобальному игроку-победителю и разослать таблицу
-          const winnerGlobal = found.game.players.find(
-            (p) => p.idPlayer === winnerId,
-          )!.globalPlayerIndex;
-          playerStore.incrementWins(String(winnerGlobal));
-          broadcast(wss, makePayload('update_winners', playerStore.getWinners()));
+        sendBroadcast(wss, 'finish', { winPlayer: winnerId });
+
+        const winnerGlobal = found.game.players.find(
+          (p) => p.idPlayer === winnerId,
+        )!.globalPlayerIndex;
+
+        playerStore.incrementWins(String(winnerGlobal));
+        sendBroadcast(wss, 'update_winners', playerStore.getWinners());
+
+        if (found.game.players.some((p) => p.globalPlayerIndex === BOT_GLOBAL_INDEX)) {
+          gameStore.removeGame(found.game.idGame);
         }
       }
     });
